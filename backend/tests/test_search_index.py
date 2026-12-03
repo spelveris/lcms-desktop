@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from search_index import (  # noqa: E402
     INDEX_DIRECTORY_NAME,
+    _atomic_write,
     record_transferred_sample,
     search_shared_index,
     write_complete_index,
@@ -37,7 +38,10 @@ class SharedSearchIndexTests(unittest.TestCase):
                 shard = next((root / INDEX_DIRECTORY_NAME).glob("*.json"))
                 document = json.loads(shard.read_text())
                 del document["entries"][0]["created"]
-                shard.write_text(json.dumps(document))
+                # Production shards are hidden on Windows. Replace the fixture
+                # atomically, as production does, rather than truncating a
+                # hidden file with open('w'), which Windows denies.
+                _atomic_write(shard, document)
                 with patch("search_index.path_creation_time", return_value=200.0) as read_created:
                     result = search_shared_index(root, "2026", 20)
                     self.assertEqual(result["items"][0]["created"], 200.0)
