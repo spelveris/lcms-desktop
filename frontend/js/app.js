@@ -2060,19 +2060,6 @@ function sortItems(items, mode) {
   };
   const dateValue = (item) => {
     if (item?.is_dir && !item.is_d_folder) {
-      // A copied experiment folder may have a much newer filesystem birth
-      // time. Its leading calendar date retains the original experiment day.
-      const name = String(item.name || '').trim();
-      const compact = name.match(/^(\d{4})(\d{2})(\d{2})(?!\d)/);
-      const separated = name.match(/^(\d{4})([._ -])(\d{2})\2(\d{2})(?!\d)/);
-      const parts = compact ? compact.slice(1) : (separated ? [separated[1], separated[3], separated[4]] : null);
-      if (parts) {
-        const [year, month, day] = parts.map(Number);
-        const date = new Date(Date.UTC(year, month - 1, day));
-        if (date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day) {
-          return date.getTime() / 1000;
-        }
-      }
       const created = Number(item.created);
       if (Number.isFinite(created) && created > 0) return created;
     }

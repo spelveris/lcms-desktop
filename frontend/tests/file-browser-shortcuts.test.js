@@ -106,32 +106,25 @@ test('missing folder birthtime falls back to modified while sample and file date
   assert.deepEqual(sorted('date-asc'), ['missing','sample.D','file.txt','folder','Wash.D']);
 });
 
-test('dated folders retain calendar order despite reversed creation and copied modified timestamps', () => {
+test('date-like folder names never override filesystem creation time in either sort direction', () => {
   const {run} = fixture();
   const items = [
     {name:'20251023',is_dir:true,created:1794888251,modified:1794888251},
     {name:'20260113',is_dir:true,created:1768319007,modified:1794888251},
   ];
   const sorted = mode => Array.from(run(`sortItems(${JSON.stringify(items)},'${mode}').map(item=>item.name)`));
-  assert.deepEqual(sorted('date-desc'), ['20260113','20251023']);
-  assert.deepEqual(sorted('date-asc'), ['20251023','20260113']);
+  // The older-looking name was actually created in November 2026, whereas
+  // the newer-looking name was created in January 2026.
+  assert.deepEqual(sorted('date-desc'), ['20251023','20260113']);
+  assert.deepEqual(sorted('date-asc'), ['20260113','20251023']);
 });
 
-test('folder date prefixes accept compact and separated dates with descriptions and validate the calendar', () => {
+test('date-like names use modified fallback only when filesystem creation is unavailable', () => {
   const {run} = fixture();
-  const names = ['20240101', '2024.02.29 HER2', '2024-03-01 control', '2024_04_01 repeats', '2024 05 01 files'];
-  const items = names.map((name,index)=>({name,is_dir:true,created:500-index,modified:1000-index}));
-  assert.deepEqual(Array.from(run(`sortItems(${JSON.stringify(items)},'date-desc').map(item=>item.name)`)), [...names].reverse());
-  const invalid = [
-    {name:'20260229 invalid leap day',is_dir:true,created:300,modified:1},
-    {name:'20261301 invalid month',is_dir:true,created:200,modified:900},
-    {name:'202601130 extra digit',is_dir:true,created:100,modified:800},
-    {name:'undated',is_dir:true,created:50,modified:700},
+  const items = [
+    {name:'2026.12.31',is_dir:true,created:null,modified:100},
+    {name:'2026-01-01',is_dir:true,created:null,modified:300},
+    {name:'2026_06_01',is_dir:true,modified:200},
   ];
-  assert.deepEqual(Array.from(run(`sortItems(${JSON.stringify(invalid)},'date-desc').map(item=>item.name)`)), invalid.map(item=>item.name));
-  const samples = [
-    {name:'20260113.D',is_dir:true,is_d_folder:true,created:500,modified:1},
-    {name:'20251023.D',is_dir:true,is_d_folder:true,created:1,modified:500},
-  ];
-  assert.deepEqual(Array.from(run(`sortItems(${JSON.stringify(samples)},'date-desc').map(item=>item.name)`)), ['20251023.D','20260113.D']);
+  assert.deepEqual(Array.from(run(`sortItems(${JSON.stringify(items)},'date-desc').map(item=>item.name)`)), ['2026-01-01','2026_06_01','2026.12.31']);
 });
