@@ -2058,6 +2058,27 @@ function sortItems(items, mode) {
     const diff = washBias(a) - washBias(b);
     return diff !== 0 ? diff : null;
   };
+  const dateValue = (item) => {
+    if (item?.is_dir && !item.is_d_folder) {
+      // A copied experiment folder may have a much newer filesystem birth
+      // time. Its leading calendar date retains the original experiment day.
+      const name = String(item.name || '').trim();
+      const compact = name.match(/^(\d{4})(\d{2})(\d{2})(?!\d)/);
+      const separated = name.match(/^(\d{4})([._ -])(\d{2})\2(\d{2})(?!\d)/);
+      const parts = compact ? compact.slice(1) : (separated ? [separated[1], separated[3], separated[4]] : null);
+      if (parts) {
+        const [year, month, day] = parts.map(Number);
+        const date = new Date(Date.UTC(year, month - 1, day));
+        if (date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day) {
+          return date.getTime() / 1000;
+        }
+      }
+      const created = Number(item.created);
+      if (Number.isFinite(created) && created > 0) return created;
+    }
+    const modified = Number(item?.modified);
+    return Number.isFinite(modified) ? modified : 0;
+  };
   switch (mode) {
     case 'name-asc':
       sorted.sort((a, b) => applyWashBias(a, b) ?? naturalNameCompare(a.name, b.name));
@@ -2066,11 +2087,11 @@ function sortItems(items, mode) {
       sorted.sort((a, b) => applyWashBias(a, b) ?? naturalNameCompare(b.name, a.name));
       break;
     case 'date-asc':
-      sorted.sort((a, b) => applyWashBias(a, b) ?? ((a.modified || 0) - (b.modified || 0)));
+      sorted.sort((a, b) => applyWashBias(a, b) ?? (dateValue(a) - dateValue(b)));
       break;
     case 'date-desc':
     default:
-      sorted.sort((a, b) => applyWashBias(a, b) ?? ((b.modified || 0) - (a.modified || 0)));
+      sorted.sort((a, b) => applyWashBias(a, b) ?? (dateValue(b) - dateValue(a)));
       break;
   }
   return sorted;

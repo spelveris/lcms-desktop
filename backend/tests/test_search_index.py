@@ -17,6 +17,33 @@ from search_index import (  # noqa: E402
 
 
 class SharedSearchIndexTests(unittest.TestCase):
+    def test_folder_creation_dates_survive_index_round_trip_and_legacy_shards_are_hydrated(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            folder = root / "20260113"
+            folder.mkdir()
+            with patch.dict(os.environ, {"CATRUPOLE_MACHINE_ID": "creation-date-test"}):
+                self.assertTrue(write_complete_index(root, [{
+                    "name": folder.name, "path": str(folder), "is_dir": True,
+                    "is_d_folder": False, "kind": "directory", "modified": 300.0,
+                    "created": 100.0,
+                }]))
+                with patch("search_index.path_creation_time") as read_created:
+                    result = search_shared_index(root, "2026", 20)
+                    self.assertEqual(result["items"][0]["created"], 100.0)
+                    self.assertEqual(result["items"][0]["modified"], 300.0)
+                    read_created.assert_not_called()
+
+                shard = next((root / INDEX_DIRECTORY_NAME).glob("*.json"))
+                document = json.loads(shard.read_text())
+                del document["entries"][0]["created"]
+                shard.write_text(json.dumps(document))
+                with patch("search_index.path_creation_time", return_value=200.0) as read_created:
+                    result = search_shared_index(root, "2026", 20)
+                    self.assertEqual(result["items"][0]["created"], 200.0)
+                    self.assertEqual(result["items"][0]["modified"], 300.0)
+                    read_created.assert_called_once_with(folder)
+
     def test_multiple_computers_reuse_their_shards_and_merge_results(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

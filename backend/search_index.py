@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Iterable, Optional
 
+from browser_dates import path_creation_time
+
 
 INDEX_DIRECTORY_NAME = ".catrupole-index"
 INDEX_FORMAT_VERSION = 1
@@ -154,7 +156,7 @@ def _entry_from_item(root: Path, item: dict) -> Optional[dict]:
     relative_text = relative.as_posix()
     if relative_text in {"", "."}:
         return None
-    return {
+    entry = {
         "relative_path": relative_text,
         "selector": selector,
         "name": str(item.get("name") or Path(base_path_text).name),
@@ -163,6 +165,9 @@ def _entry_from_item(root: Path, item: dict) -> Optional[dict]:
         "kind": str(item.get("kind") or "file"),
         "modified": float(item.get("modified") or 0.0),
     }
+    if entry["is_dir"] and not entry["is_d_folder"]:
+        entry["created"] = item.get("created") if "created" in item else path_creation_time(Path(base_path_text))
+    return entry
 
 
 def _new_document(root: Path, entries: list[dict], complete_scan: bool) -> dict:
@@ -319,7 +324,7 @@ def search_shared_index(
             parent_label = str(parent_path.relative_to(normalized_search_root)) or "."
         except ValueError:
             parent_label = str(parent_path)
-        matched.append({
+        item = {
             "name": name,
             "path": rendered_path,
             "parent": parent_label,
@@ -328,7 +333,12 @@ def search_shared_index(
             "is_d_folder": bool(entry.get("is_d_folder", False)),
             "kind": str(entry.get("kind") or "file"),
             "modified": float(entry.get("modified") or 0.0),
-        })
+        }
+        if item["is_dir"] and not item["is_d_folder"]:
+            # Existing shared shards predate creation-date metadata. Read only
+            # matching legacy folders rather than rebuilding the whole index.
+            item["created"] = entry.get("created") if "created" in entry else path_creation_time(base_path)
+        matched.append(item)
 
     matched.sort(key=lambda item: (item["name"].lower(), item["path"].lower()))
     capped_limit = max(1, int(limit))

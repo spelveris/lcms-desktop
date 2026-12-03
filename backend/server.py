@@ -28,6 +28,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 
 import numpy as np
+from browser_dates import path_creation_time
 from plot_runtime import plotting, pyplot as plt, runtime as plot_runtime
 
 # Prefer local desktop copies of core LC-MS modules.
@@ -953,7 +954,7 @@ def _make_browser_search_item(
     kind: str,
     modified: float,
 ) -> dict:
-    return {
+    item = {
         "name": name,
         "path": path,
         "parent": _browser_search_parent_label(parent_path, search_root),
@@ -963,6 +964,9 @@ def _make_browser_search_item(
         "kind": kind,
         "modified": modified,
     }
+    if is_dir and not is_d_folder:
+        item["created"] = path_creation_time(Path(path))
+    return item
 
 
 def _build_browser_search_index(root: Path) -> list[dict]:
@@ -2691,6 +2695,8 @@ def browse_folder(
                 "is_d_folder": is_d,
                 "modified": _safe_path_mtime(entry),
             }
+            if item["is_dir"] and not is_d:
+                item["created"] = path_creation_time(entry)
             if is_d and include_state:
                 item.update(_inspect_sample_run_state(entry))
             items.append(item)
