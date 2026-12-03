@@ -10,7 +10,7 @@ function fixture({ renderPlots = false } = {}) {
     'timechange-eic-mz':'247.1', 'timechange-eic-polarity':'positive',
     'timechange-eic-window-number':'.5', 'timechange-eic-window':'.5',
     'mz-window-number':'3', 'mz-window':'1', 'eic-smoothing':'1', 'uv-smoothing':'0',
-    'btn-run-time-change-ms':'', 'timechange-normalize':'', 'export-dpi':'300',
+    'btn-run-time-change-ms':'', 'timechange-normalize':'', 'timechange-average-replicates':'', 'export-dpi':'300',
     'timechange-overlap-downloads':'', 'timechange-offset-downloads':'', 'timechange-overlap-pdf-label':'',
     'timechange-overlap-jpg-label':'', 'timechange-overlap-csv-label':'',
     'btn-export-timechange-overlap-pdf':'', 'btn-export-timechange-ms-pdf':'',
@@ -60,7 +60,7 @@ function fixture({ renderPlots = false } = {}) {
     },
   });
   const run = source => vm.runInContext(source, context);
-  for (const file of ['api.js','charts.js','app.js']) run(fs.readFileSync(path.join(__dirname,'../js',file),'utf8'));
+  for (const file of ['api.js','charts.js','timechange-replicates.js','app.js']) run(fs.readFileSync(path.join(__dirname,'../js',file),'utf8'));
   run(`const renderGeneratedTimeChangeMS=renderTimeChangeMS;
     showLoading=()=>{};hideLoading=()=>{};toast=(...args)=>messages.push(args);escapeHtml=value=>String(value);
     renderTimeChangeMS=()=>{};renderReportSummary=()=>{};
@@ -363,4 +363,98 @@ test('a delayed one-sided axis update cannot override a newer automatic render',
   pending[0].resolve(pending[0].plot);
   await first;
   assert.equal(applied.length, 0);
+});
+
+function groupedFixture() {
+  const result = fixture({renderPlots:true});
+  result.run(`state.timeChangeMSData={kind:'eic',targetMz:247.1,ionMode:'positive',mzWindow:.5,smoothing:1,
+    spectra:[
+      {path:'/one.D',name:'day-1 injection.D',status:'ok',times:[0,1,2],intensities:[0,10,0]},
+      {path:'/two.D',name:'different-name.D',status:'ok',times:[0,1,2],intensities:[0,30,0]},
+      {path:'/three.D',name:'control.D',status:'ok',times:[0,1,2],intensities:[0,5,0]}
+    ]};
+    state.timeChangeReplicateAssignments={'/one.D':'Treatment','/two.D':'Treatment'};
+    state.timeChangeAverageReplicates=true;`);
+  return result;
+}
+
+test('explicit groups average differently named files and scale the SD with the mean in both views', () => {
+  const {nodes,plots,run}=groupedFixture();
+  nodes.get('timechange-normalize').checked=true;
+  run('renderTimeChangeMS(state.timeChangeMSData)');
+  const [overlay,diagonal]=plots;
+  const mean=overlay.traces.find(trace=>trace.name==='Treatment (n=2)');
+  assert.deepEqual(Array.from(mean.y),[0,100,0]);
+  assert.ok(Math.abs(mean.customdata[1][0]-Math.sqrt(200)*5)<1e-10);
+  assert.equal(mean.customdata[1][1],2);
+  assert.equal(overlay.traces.filter(trace=>trace.fill==='toself').length,1);
+  const diagonalMean=diagonal.traces.find(trace=>trace.name===mean.name);
+  assert.deepEqual(Array.from(diagonalMean.y),Array.from(mean.y));
+  assert.deepEqual(Array.from(diagonalMean.customdata[1]),Array.from(mean.customdata[1]));
+  assert.deepEqual(Array.from(run('state.timeChangeMSData.spectra[0].intensities')),[0,10,0]);
+  assert.equal(run('getTimeChangeReplicateResult()===getTimeChangeReplicateResult()'),true);
+});
+
+test('all grouped exports carry raw means, sample SD and original source values; session retains assignments', async () => {
+  const {nodes,requests,exports,downloads,run}=groupedFixture();
+  nodes.get('timechange-normalize').checked=true;
+  for(const format of ['pdf','jpg','csv']) {
+    await run(`exportTimeChangeOffset('${format}',{view:'overlap'})`);
+    await run(`exportTimeChangeOffset('${format}')`);
+  }
+  await run('exportTimeChangeEICNamesPdf()');
+  assert.equal(requests.length,0);
+  assert.equal(exports.length,7);
+  for(const payload of exports) {
+    const group=payload.traces[0];
+    assert.equal(group.label,'Treatment (n=2)');
+    assert.deepEqual(group.intensities,[0,20,0]);
+    assert.deepEqual(group.sd,[0,Math.sqrt(200),0]);
+    assert.equal(group.replicate_count,2);
+    assert.equal(group.requested_replicates,2);
+    assert.deepEqual(group.member_names,['day-1 injection.D','different-name.D']);
+    assert.deepEqual(group.member_paths,['/one.D','/two.D']);
+    assert.equal(group.group_name,'Treatment');
+    assert.equal(payload.style.normalize,true);
+    assert.match(payload.style.title,/mean ± SD/);
+    assert.equal(payload.raw_traces.length,3);
+    assert.deepEqual(payload.raw_traces[0].intensities,[0,10,0]);
+  }
+  assert.equal(exports.at(-1).style.trace_labels,true);
+  await run('exportSessionJSON()');
+  const saved=JSON.parse(await downloads.at(-1).blob.text()).analyses.time_change;
+  assert.deepEqual(saved.replicateSettings.assignments,{'/one.D':'Treatment','/two.D':'Treatment'});
+  assert.equal(saved.replicateSettings.enabled,true);
+  assert.equal(saved.replicateSettings.normalized,true);
+  assert.match(saved.replicateSettings.summary,/n−1/);
+  assert.equal(saved.spectra.length,3);
+  assert.deepEqual(saved.spectra[1].intensities,[0,30,0]);
+});
+
+test('manual group edits refresh cached summaries without extracting again and disabling restores individual runs', () => {
+  const {nodes,plots,requests,run}=groupedFixture();
+  run('renderTimeChangeMS(state.timeChangeMSData)');
+  // The real editor delegates changes to the containing file list.
+  run(`state.timeChangeReplicateAssignments['/three.D']='Treatment';
+    state.timeChangeReplicateCache=null;renderTimeChangeMS(state.timeChangeMSData);`);
+  assert.ok(plots.at(-2).traces.some(trace=>trace.name==='Treatment (n=3)'));
+  nodes.get('timechange-average-replicates').handlers.change({target:{checked:false}});
+  assert.equal(requests.length,0);
+  assert.equal(plots.at(-2).traces.length,3);
+  assert.deepEqual(Array.from(plots.at(-2).traces[0].y),[0,10,0]);
+  assert.equal(run('state.timeChangeReplicateAssignments["/three.D"]'),'Treatment');
+});
+
+test('invalid axes reject a grouping toggle so the controls cannot disagree with the displayed traces', () => {
+  const {nodes,plots,run}=groupedFixture();
+  run('renderTimeChangeMS(state.timeChangeMSData)');
+  const before=plots.length;
+  nodes.get('timechange-eic-y-min').value='100';
+  nodes.get('timechange-eic-y-max').value='0';
+  const target={checked:false};
+  nodes.get('timechange-average-replicates').handlers.change({target});
+  assert.equal(target.checked,true);
+  assert.equal(run('state.timeChangeAverageReplicates'),true);
+  assert.equal(plots.length,before);
+  assert.equal(nodes.get('timechange-axis-error').hidden,false);
 });

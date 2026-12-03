@@ -4424,7 +4424,10 @@ def export_time_change(payload: dict = Body(...)):
     headers = {"Content-Disposition": f'attachment; filename="{safe_name}.{export_format}"'}
     if export_format == "csv":
         try:
-            content = time_change_csv(traces, str(style.get("signal_kind", "ms")).lower())
+            if "raw_traces" in payload and not isinstance(payload["raw_traces"], list):
+                raise ValueError("raw_traces must be a list")
+            content = time_change_csv(traces, str(style.get("signal_kind", "ms")).lower(),
+                                      raw_traces=payload.get("raw_traces"))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return Response(content=content, media_type="text/csv", headers=headers)

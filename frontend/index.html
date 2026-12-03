@@ -857,6 +857,17 @@
           </table>
           <p class="toolbar-note">Applies to the view and PDF/JPG exports. Leave blank for automatic limits.</p>
           <p id="timechange-axis-error" class="timechange-axis-error" role="alert" hidden></p>
+          <div class="timechange-replicate-controls">
+            <label class="checkbox-label"><input type="checkbox" id="timechange-average-replicates"> Average replicates (mean ± SD)</label>
+            <div id="timechange-replicate-editor" hidden>
+              <p class="toolbar-note">Give replicate files the same group name. Leave blank for individual traces.</p>
+              <div id="timechange-replicate-files" class="timechange-replicate-files"></div>
+              <datalist id="timechange-replicate-group-names"></datalist>
+              <p id="timechange-replicate-context" class="toolbar-note"></p>
+              <p class="toolbar-note">Means use the shared recorded range. Normalize scales each mean and its SD together.</p>
+              <div id="timechange-replicate-status" class="timechange-replicate-status" aria-live="polite"></div>
+            </div>
+          </div>
         </section>
       </div>
       <div id="timechange-empty-state" class="quote-empty-stack"></div>
@@ -1153,6 +1164,7 @@
   <script src="js/peptides.js"></script>
   <script src="js/database-search.js"></script>
   <script src="js/reference-masses.js"></script>
+  <script src="js/timechange-replicates.js?v=0.2.74"></script>
   <script src="js/app.js?v=0.2.74"></script>
 </body>
 </html>

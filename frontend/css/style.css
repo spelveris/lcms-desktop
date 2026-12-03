@@ -931,6 +931,22 @@ body.sidebar-resizing .sidebar {
 .timechange-axis-table input { width: 100%; min-width: 0; height: 28px; padding: 4px 8px; }
 .timechange-axis-error { margin-top: 8px; font-size: 13px; color: var(--warning); }
 .timechange-axis-error[hidden] { display: none; }
+.timechange-replicate-controls { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.timechange-replicate-controls > .checkbox-label { font-size: 13px; }
+#timechange-replicate-editor[hidden] { display: none; }
+.timechange-replicate-files { max-height: 220px; overflow: auto; margin: 6px 0; }
+.timechange-replicate-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 12px; }
+.timechange-replicate-table th, .timechange-replicate-table td { text-align: left; padding: 3px 6px; }
+.timechange-replicate-table th { color: var(--text-secondary); font-weight: 500; }
+.timechange-replicate-table td:first-child { overflow-wrap: anywhere; }
+.timechange-replicate-table tbody td:first-child { border-left: 3px solid transparent; }
+.timechange-replicate-table tr[data-replicate-group] td { background: color-mix(in srgb, var(--replicate-group-color) 18%, transparent); }
+.timechange-replicate-table tr[data-replicate-group] td:first-child { border-left-color: var(--replicate-group-color); }
+.timechange-replicate-table tr[data-replicate-group] input { border-color: color-mix(in srgb, var(--replicate-group-color) 55%, var(--border)); }
+.timechange-replicate-table input { width: 100%; min-width: 0; height: 28px; padding: 4px 8px; }
+.timechange-replicate-status { margin-top: 6px; font-size: 12px; color: var(--text-secondary); }
+.timechange-replicate-status p + p { margin-top: 4px; }
+.timechange-replicate-warning { color: var(--warning); }
 
 @media (max-width: 1100px) {
   .timechange-controls-grid { grid-template-columns: minmax(0, 1fr); }

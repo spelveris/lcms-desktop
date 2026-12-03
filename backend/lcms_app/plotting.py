@@ -38,6 +38,7 @@ plt.rcParams.update({
 import config
 from data_reader import SampleData
 from analysis import smooth_data, extract_eic
+from chromatogram_export import time_change_sd_values
 
 
 def _shift_sci_offset_left(ax: plt.Axes, x: float = -0.08) -> None:
@@ -388,8 +389,13 @@ def _space_time_change_trace_ends(
     lines = [trace_lines[index] for index in indices]
     original_y = [np.asarray(line.get_ydata(), dtype=float) for line in lines]
     tails = np.array([values[-1] for values in original_y])
-    profile_lower = np.array([np.min(values) - tail for values, tail in zip(original_y, tails)])
-    profile_upper = np.array([np.max(values) - tail for values, tail in zip(original_y, tails)])
+    # The shaded uncertainty is part of a run's shape and must fit alongside
+    # its mean when the automatic names layout expands the Y span.
+    widths = [getattr(line, '_time_change_sd', 0.0) for line in lines]
+    profile_lower = np.array([np.min(values - sd) - tail
+                              for values, sd, tail in zip(original_y, widths, tails)])
+    profile_upper = np.array([np.max(values + sd) - tail
+                              for values, sd, tail in zip(original_y, widths, tails)])
     padding_fraction = label_padding / axis_height
 
     if expand_y_lower or expand_y_upper:
@@ -427,6 +433,10 @@ def _space_time_change_trace_ends(
     for row, (index, line, label, values) in enumerate(zip(indices, lines, labels, original_y)):
         shift = anchor + row_offsets[row] - tails[row]
         line.set_ydata(values + shift)
+        band = getattr(line, '_time_change_sd_band', None)
+        if band is not None:
+            for path in band.get_paths():
+                path.vertices[:, 1] += shift
         label.xy = (float(line.get_xdata()[-1]), float(line.get_ydata()[-1]))
         shifts[index] = shift
     if offset_guide_line is not None:
@@ -2401,17 +2411,23 @@ def _normalize_time_change_trace_payload(traces: list) -> list[dict]:
             count = min(x_count, y_count)
         except Exception:
             count = 0
+            x_count = y_count = 0
+        sd_values = time_change_sd_values(trace, x_count, y_count)
         if count <= 0:
             continue
 
         x_values = np.asarray(list(raw_x)[:count], dtype=float)
         y_values = np.asarray(list(raw_y)[:count], dtype=float)
+        if sd_values is not None and (x_values.ndim != 1 or y_values.ndim != 1):
+            raise ValueError('Time Change coordinates and intensities with SD must be one-dimensional lists')
         finite_mask = np.isfinite(x_values) & np.isfinite(y_values)
         if not np.any(finite_mask):
             continue
 
         x_values = x_values[finite_mask]
         y_values = y_values[finite_mask]
+        if sd_values is not None:
+            sd_values = sd_values[finite_mask]
         if x_values.size == 0:
             continue
 
@@ -2421,6 +2437,7 @@ def _normalize_time_change_trace_payload(traces: list) -> list[dict]:
             'label': label,
             'x': x_values[order],
             'y': y_values[order],
+            'sd': None if sd_values is None else sd_values[order],
         })
     return normalized
 
@@ -2683,19 +2700,33 @@ def create_time_change_offset_figure(
         for index, trace in reversed(list(enumerate(normalized_traces))):
             x_values = trace['x'] + (index * x_offset_step)
             y_values = trace['y'].astype(float, copy=True)
+            sd_values = None if trace['sd'] is None else trace['sd'].copy()
             if normalize:
                 trace_max = float(np.nanmax(y_values)) if y_values.size > 0 else 0.0
                 if trace_max > 0:
                     y_values = (y_values / trace_max) * 100.0
+                    if sd_values is not None:
+                        sd_values = (sd_values / trace_max) * 100.0
             y_values = y_values + (index * current_y_offset)
+            color = colors[index % len(colors)]
+            band = None
+            if sd_values is not None:
+                band = ax.fill_between(
+                    x_values, y_values - sd_values, y_values + sd_values,
+                    facecolor=color, alpha=0.18, edgecolor='none',
+                    zorder=0.75,
+                )
             (line,) = ax.plot(
                 x_values,
                 y_values,
                 linewidth=line_width,
-                color=colors[index % len(colors)],
+                color=color,
                 label=trace['label'],
                 zorder=len(normalized_traces) - index,
             )
+            if band is not None:
+                line._time_change_sd = sd_values
+                line._time_change_sd_band = band
             legend_handles[index] = line
         if show_offset_guide and len(normalized_traces) > 1:
             anchor_x = _offset_guide_anchor_x()

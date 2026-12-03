@@ -18,6 +18,19 @@ from data_reader import SampleData
 
 
 class EicExportSettingsTests(unittest.TestCase):
+    def assert_sd_envelope(self, line, expected_sd):
+        """Inspect exported polygon coordinates rather than a visual proxy."""
+        band = line._time_change_sd_band
+        vertices = np.concatenate([path.vertices for path in band.get_paths()])
+        for x, mean, sd in zip(line.get_xdata(), line.get_ydata(), expected_sd):
+            bounds = vertices[np.isclose(vertices[:, 0], x, rtol=0, atol=1e-12), 1]
+            self.assertAlmostEqual(float(bounds.min()), mean - sd)
+            self.assertAlmostEqual(float(bounds.max()), mean + sd)
+        self.assertAlmostEqual(band.get_alpha(), .18)
+        np.testing.assert_allclose(band.get_facecolor()[0, :3],
+                                   server.plotting.matplotlib.colors.to_rgb(line.get_color()))
+        self.assertLess(band.get_zorder(), line.get_zorder())
+
     def assert_names_three_points_from_own_lines(self, fig):
         fig.canvas.draw()
         labels = sorted((text for text in fig.axes[0].texts
@@ -135,6 +148,123 @@ class EicExportSettingsTests(unittest.TestCase):
             self.assertEqual(image.getpixel((0, 0)), (255, 255, 255))
             for pixels, points in zip(image.size, (page.mediabox.width, page.mediabox.height)):
                 self.assertAlmostEqual(pixels, float(points) * 2, delta=1)
+
+    def test_time_change_sd_band_keeps_negative_bounds_and_follows_coordinates(self):
+        traces = [{'label': 'Group (n=3)', 'x': [2, 0, float('nan'), 1],
+                   'intensities': [4, 1, 100, -2], 'sd': [3, 5, 9, 4]}]
+        fig = server.plotting.create_time_change_offset_figure(traces,
+            {'signal_kind': 'uv', 'x_offset_step': 0, 'y_offset_step': 0, 'offset_guide': False})
+        try:
+            line = fig.axes[0].lines[0]
+            np.testing.assert_array_equal(line.get_xdata(), [0, 1, 2])
+            np.testing.assert_array_equal(line.get_ydata(), [1, -2, 4])
+            self.assert_sd_envelope(line, [5, 4, 3])
+            self.assertLessEqual(fig.axes[0].get_ylim()[0], -6)
+            self.assertGreaterEqual(fig.axes[0].get_ylim()[1], 7)
+        finally:
+            server.plt.close(fig)
+
+    def test_time_change_normalizes_and_offsets_mean_and_sd_with_the_same_scale(self):
+        traces = [{'label': 'First', 'x': [0, 1, 2], 'intensities': [-2, 10, 1], 'sd': [4, 2, 3]},
+                  {'label': 'Second', 'x': [0, 1, 2], 'intensities': [2, 20, 4], 'sd': [1, 6, 2]}]
+        original = copy.deepcopy(traces)
+        fig = server.plotting.create_time_change_offset_figure(traces,
+            {'normalize': True, 'signal_kind': 'eic', 'x_offset_step': .4,
+             'y_offset_step': 13, 'offset_guide': False})
+        try:
+            lines = {line.get_label(): line for line in fig.axes[0].lines}
+            np.testing.assert_array_equal(lines['First'].get_ydata(), [-20, 100, 10])
+            self.assert_sd_envelope(lines['First'], [40, 20, 30])
+            np.testing.assert_array_equal(lines['Second'].get_xdata(), [.4, 1.4, 2.4])
+            np.testing.assert_array_equal(lines['Second'].get_ydata(), [23, 113, 33])
+            self.assert_sd_envelope(lines['Second'], [5, 30, 10])
+            self.assertGreater(min(line.get_zorder() for line in lines.values()),
+                               max(band.get_zorder() for band in fig.axes[0].collections))
+            self.assertEqual(traces, original)
+        finally:
+            server.plt.close(fig)
+
+    def test_time_change_sd_uses_shared_renderer_for_every_image_format(self):
+        payload = {'traces': [{'label': 'Replicates (n=2)', 'x': [0, 1, 2],
+                              'intensities': [0, 10, 0], 'sd': [1, 3, 2]}],
+                   'style': {'signal_kind': 'eic', 'fig_width': 6,
+                             'x_offset_step': 0, 'y_offset_step': 0}, 'dpi': 72}
+        factory = server.plotting.create_time_change_offset_figure
+        for export_format in ['pdf', 'jpg', 'png', 'svg']:
+            observed = []
+            def capture(*args, **kwargs):
+                fig = factory(*args, **kwargs)
+                self.assert_sd_envelope(fig.axes[0].lines[0], [1, 3, 2])
+                observed.append(True)
+                return fig
+            with self.subTest(format=export_format), \
+                 patch.object(server.plotting, 'create_time_change_offset_figure', side_effect=capture):
+                response = server.export_time_change({**payload, 'format': export_format})
+                self.assertTrue(response.body)
+                self.assertEqual(observed, [True])
+
+    def test_time_change_rejects_malformed_sd_in_images_and_csv(self):
+        bad_sd = [[1], [-1, 2], [1, float('nan')], [1, float('inf')],
+                  [['1'], ['2']], '1,2', ['invalid', 2], 4]
+        for sd in bad_sd:
+            for export_format in ['pdf', 'csv']:
+                with self.subTest(sd=sd, format=export_format):
+                    with self.assertRaises(HTTPException) as error:
+                        server.export_time_change({'format': export_format,
+                            'traces': [{'x': [0, 1], 'intensities': [2, 4], 'sd': sd}]})
+                    self.assertEqual(error.exception.status_code, 400)
+        with self.assertRaises(HTTPException) as error:
+            server.export_time_change({'format': 'pdf',
+                'traces': [{'x': [0, 1, 2], 'intensities': [2, 4], 'sd': [1, 2]}]})
+        self.assertEqual(error.exception.status_code, 400)
+
+    def test_time_change_grouped_csv_keeps_raw_pairs_and_appends_raw_count_summaries(self):
+        raw = [{'label': 'First, "A".D', 'x': [.1234567890123, .5, .5], 'intensities': [12.25, 0, -3]},
+               {'label': 'Second.D', 'x': [.1, .35], 'intensities': [24.5, 1.5]}]
+        summaries = [
+            {'label': 'Group (n=2)', 'group_name': 'Treatment', 'x': [.2, .3, .4, .5],
+             'intensities': [15, -2, 4, 8], 'sd': [5, 3, 1, 2], 'replicate_count': 2,
+             'requested_replicates': 3, 'member_names': [trace['label'] for trace in raw],
+             'member_paths': ['/first.D', '/second.D']},
+            {'label': 'Singleton (n=1)', 'group_name': 'Singleton', 'x': [.2, .7],
+             'intensities': [42, 3], 'sd': None, 'replicate_count': 1,
+             'member_names': ['Only.D'], 'member_paths': ['/only.D']},
+            {'label': 'Ungrouped.D', 'x': [0, 1], 'intensities': [7, 9]},
+        ]
+        response = server.export_time_change({'format': 'csv', 'traces': summaries, 'raw_traces': raw,
+            'style': {'signal_kind': 'eic', 'normalize': True, 'y_min': 0, 'y_max': 1}})
+        header, *rows = csv.reader(io.StringIO(response.body.decode()))
+        self.assertEqual(len(header), 18)
+        self.assertIn('Mean EIC intensity (counts) - group Treatment', header)
+        self.assertIn('Sample SD - group Treatment', header)
+        self.assertFalse(any('Ungrouped' in name for name in header))
+        self.assertTrue(all(len(row) == len(header) for row in rows))
+        self.assertEqual([row[:4] for row in rows],
+                         [['0.1234567890123', '12.25', '0.1', '24.5'],
+                          ['0.5', '0.0', '0.35', '1.5'], ['0.5', '-3.0', '', ''], ['', '', '', '']])
+        self.assertEqual([row[4:8] for row in rows],
+                         [['0.2', '15.0', '5.0', '2'], ['0.3', '-2.0', '3.0', '2'],
+                          ['0.4', '4.0', '1.0', '2'], ['0.5', '8.0', '2.0', '2']])
+        self.assertEqual(rows[0][8], '3')
+        self.assertEqual(json.loads(rows[0][9]), [trace['label'] for trace in raw])
+        self.assertEqual(json.loads(rows[0][10]), ['/first.D', '/second.D'])
+        self.assertEqual(rows[0][11:15], ['0.2', '42.0', '', '1'])
+        self.assertEqual(rows[1][11:15], ['0.7', '3.0', '', '1'])
+        self.assertEqual(rows[2][11:], [''] * 7)
+        self.assertEqual(rows[1][8:11], ['', '', ''])
+
+    def test_time_change_grouped_csv_filters_sd_in_lockstep_and_rejects_bad_raw_payload(self):
+        response = server.export_time_change({'format': 'csv',
+            'raw_traces': [{'x': [0], 'intensities': [1]}],
+            'traces': [{'group_name': 'A', 'x': [2, float('nan'), 0],
+                        'intensities': [10, 20, 30], 'sd': [2, 7, 4], 'replicate_count': 2}]})
+        _, *rows = csv.reader(io.StringIO(response.body.decode()))
+        self.assertEqual([row[2:6] for row in rows], [['2.0', '10.0', '2.0', '2'], ['0.0', '30.0', '4.0', '2']])
+        for raw in [None, {}, [], [{'x': [0, 1], 'intensities': [2]}]]:
+            with self.subTest(raw=raw), self.assertRaises(HTTPException) as error:
+                server.export_time_change({'format': 'csv', 'raw_traces': raw,
+                    'traces': [{'x': [0], 'intensities': [1]}]})
+            self.assertEqual(error.exception.status_code, 400)
 
     def test_time_change_pdf_and_jpg_use_manual_y_limits_for_all_signal_kinds_and_views(self):
         traces = [{'label': 'Sample A', 'x': [0, 1, 2], 'intensities': [-3, 8, 4]},
@@ -410,6 +540,69 @@ class EicExportSettingsTests(unittest.TestCase):
                 self.assertLessEqual(line.get_ydata()[-1], 10)
         finally:
             server.plt.close(fig)
+
+    def test_named_group_pdf_translates_each_band_with_its_mean_and_keeps_plot_style(self):
+        traces = [{'label': f'Group {index} (n=3)', 'x': [0, 1, 8],
+                   'intensities': [0, 100 + index, .3 * index], 'sd': [2, 40, 4]}
+                  for index in range(4)]
+        original = copy.deepcopy(traces)
+        style = {'signal_kind': 'eic', 'fig_width': 6, 'x_offset_step': .33,
+                 'y_offset_step': 7, 'offset_guide': True, 'y_min': -50, 'y_max': 200}
+        normal = server.plotting.create_time_change_offset_figure(traces, style)
+        named = server.plotting.create_time_change_offset_figure(traces, {**style, 'trace_labels': True})
+        try:
+            normal.canvas.draw()
+            named.canvas.draw()
+            np.testing.assert_allclose(normal.axes[0].bbox.bounds, named.axes[0].bbox.bounds, atol=1e-9)
+            self.assertEqual(normal.get_figheight(), named.get_figheight())
+            self.assertEqual(normal.axes[0].get_xlim(), named.axes[0].get_xlim())
+            self.assertEqual(normal.axes[0].get_ylim(), named.axes[0].get_ylim())
+            for before, after in zip(normal.axes[0].lines[:-1], named.axes[0].lines[:-1]):
+                shift = after.get_ydata()[0] - before.get_ydata()[0]
+                np.testing.assert_allclose(np.asarray(after.get_ydata()) - before.get_ydata(), shift, atol=1e-9)
+                before_vertices = before._time_change_sd_band.get_paths()[0].vertices
+                after_vertices = after._time_change_sd_band.get_paths()[0].vertices
+                np.testing.assert_array_equal(before_vertices[:, 0], after_vertices[:, 0])
+                np.testing.assert_allclose(after_vertices[:, 1] - before_vertices[:, 1], shift, atol=1e-9)
+                self.assert_sd_envelope(after, [2, 40, 4])
+                self.assertEqual(before.get_linewidth(), after.get_linewidth())
+                self.assertEqual(before.get_color(), after.get_color())
+            for name in ['title', 'xaxis', 'yaxis']:
+                before = getattr(normal.axes[0], name)
+                after = getattr(named.axes[0], name)
+                if name != 'title':
+                    before, after = before.label, after.label
+                self.assertEqual(before.get_fontsize(), after.get_fontsize())
+                self.assertEqual(before.get_fontfamily(), after.get_fontfamily())
+            self.assert_even_trace_end_spacing(named)
+            self.assertEqual(traces, original)
+        finally:
+            server.plt.close(normal)
+            server.plt.close(named)
+
+    def test_automatic_named_group_rows_fit_sd_extremes_without_changing_geometry(self):
+        traces = [{'label': f'Group {index} (n=2)', 'x': [0, 1, 8],
+                   'intensities': [0, 100 + index, .1 * index], 'sd': [20, 100, 40]}
+                  for index in range(8)]
+        style = {'signal_kind': 'eic', 'fig_width': 6, 'x_offset_step': .3,
+                 'y_offset_step': 1, 'offset_guide': False}
+        normal = server.plotting.create_time_change_offset_figure(traces, style)
+        named = server.plotting.create_time_change_offset_figure(traces, {**style, 'trace_labels': True})
+        try:
+            lower, upper = named.axes[0].get_ylim()
+            for line in named.axes[0].lines:
+                self.assert_sd_envelope(line, [20, 100, 40])
+                vertices = line._time_change_sd_band.get_paths()[0].vertices
+                self.assertGreaterEqual(float(vertices[:, 1].min()), lower - 1e-9)
+                self.assertLessEqual(float(vertices[:, 1].max()), upper + 1e-9)
+            self.assert_even_trace_end_spacing(named)
+            normal.canvas.draw()
+            named.canvas.draw()
+            np.testing.assert_allclose(normal.axes[0].bbox.bounds, named.axes[0].bbox.bounds, atol=1e-9)
+            self.assertEqual(normal.get_figheight(), named.get_figheight())
+        finally:
+            server.plt.close(normal)
+            server.plt.close(named)
 
 
 if __name__ == '__main__':

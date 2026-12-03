@@ -1425,7 +1425,7 @@ const charts = {
   },
 
   plotMassSpectraOverlay(divId, spectra, options = {}) {
-    const traces = (spectra || []).map((s, i) => ({
+    const means = (spectra || []).map((s, i) => ({
       x: s.mz || [],
       y: options.normalize ? normalizeArray(s.intensities || []) : (s.intensities || []),
       type: 'scatter',
@@ -1439,6 +1439,46 @@ const charts = {
       showlegend: s.showLegend !== false,
       hoverinfo: s.hoverInfo || undefined,
     }));
+    const bands = [];
+    (spectra || []).forEach((s, index) => {
+      const mean = means[index];
+      if (!Array.isArray(s.sd) || s.sd.length === 0 || s.sd.length !== mean.y.length
+          || mean.x.length !== mean.y.length
+          || !Array.from(mean.y).every(Number.isFinite)
+          || !s.sd.every(value => Number.isFinite(value) && value >= 0)) return;
+
+      let scale = 1;
+      if (options.normalize) {
+        let maximum = -Infinity;
+        for (const value of s.intensities || []) maximum = Math.max(maximum, value);
+        if (maximum !== 0) scale = 1 / Math.abs(maximum);
+      }
+      if (!Number.isFinite(scale)) return;
+      const sd = s.sd.map(value => value * scale);
+      const lower = Array.from(mean.y, (value, point) => value - sd[point]);
+      const upper = Array.from(mean.y, (value, point) => value + sd[point]);
+      const x = Array.from(mean.x);
+      const legendGroup = `${divId}-replicates-${index}`;
+      mean.legendgroup = legendGroup;
+      bands.push({
+        x: x.concat([...x].reverse()),
+        y: lower.concat(upper.reverse()),
+        type: 'scatter',
+        mode: 'lines',
+        line: { color: mean.line.color, width: 0 },
+        fill: 'toself',
+        fillcolor: mean.line.color,
+        opacity: 0.18,
+        showlegend: false,
+        legendgroup: legendGroup,
+        hoverinfo: 'skip',
+      });
+      const count = Number.isInteger(s.replicateCount) && s.replicateCount > 0 ? s.replicateCount : null;
+      mean.customdata = sd.map(value => [value, count]);
+      mean.hovertemplate = `%{x}<br>Mean %{y}<br>SD ±%{customdata[0]}${count === null ? '' : '<br>n=%{customdata[1]}'}<extra>%{fullData.name}</extra>`;
+    });
+    // Draw every mean above the uncertainty bands, including overlapping groups.
+    const traces = bands.concat(means);
 
     const layout = mergeLayout({
       title: { text: options.title || 'Summed Mass Spectra', font: { size: 14 } },

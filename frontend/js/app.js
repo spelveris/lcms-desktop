@@ -83,6 +83,9 @@ const state = {
   eicCollapsedSections: {},
   timeChangeMSData: null,
   timeChangeUvWavelength: null,
+  timeChangeAverageReplicates: false,
+  timeChangeReplicateAssignments: {},
+  timeChangeReplicateCache: null,
   sequenceModSelectedIndices: [149],
   sequenceModActiveIndex: 149,
   sequenceModReplacementMode: 'standard',
@@ -1100,6 +1103,7 @@ function resetTimeChangeView() {
   if (offset) offset.innerHTML = '';
   if (table) table.innerHTML = '';
   syncTimeChangeDownloads();
+  renderTimeChangeReplicateControls();
   setTimeChangeEmptyState(true);
 }
 
@@ -1660,6 +1664,8 @@ function initFileBrowser() {
     state.deconvDisplayComponents = [];
     state.batchDeconvData = null;
     state.timeChangeMSData = null;
+    state.timeChangeReplicateAssignments = {};
+    state.timeChangeReplicateCache = null;
     state.masscalcData = null;
     state.deconvAutoRunSignature = '';
     state.batchDeconvAutoRunSignature = '';
@@ -2119,6 +2125,8 @@ function renderSelectedFiles() {
   clearBtn.style.display = state.selectedFiles.length > 0 ? 'block' : 'none';
   if (timeChangeRequirement) timeChangeRequirement.hidden = state.selectedFiles.length !== 1;
   renderTimeChangeUvControls();
+
+  renderTimeChangeReplicateControls();
 
   if (state.selectedFiles.length === 0) {
     container.innerHTML = '<p class="muted">No files selected</p>';
@@ -8779,6 +8787,31 @@ function initTimeChangeMS() {
   initMzWindowControls('timechange-eic-window');
   syncTimeChangeDownloads();
   renderTimeChangeUvControls();
+  renderTimeChangeReplicateControls();
+  document.getElementById('timechange-average-replicates')?.addEventListener('change', (event) => {
+    if (!validateTimeChangeReplicateEdit()) {
+      event.target.checked = state.timeChangeAverageReplicates;
+      return;
+    }
+    state.timeChangeAverageReplicates = event.target.checked;
+    renderTimeChangeReplicateControls();
+    if (state.timeChangeMSData) renderTimeChangeMS(state.timeChangeMSData);
+  });
+  document.getElementById('timechange-replicate-files')?.addEventListener('change', (event) => {
+    const path = event.target.dataset?.replicatePath;
+    if (!path) return;
+    if (!validateTimeChangeReplicateEdit()) {
+      event.target.value = state.timeChangeReplicateAssignments[path] || '';
+      return;
+    }
+    const groupName = event.target.value.trim();
+    event.target.value = groupName;
+    if (groupName) state.timeChangeReplicateAssignments[path] = groupName;
+    else delete state.timeChangeReplicateAssignments[path];
+    state.timeChangeReplicateCache = null;
+    renderTimeChangeReplicateControls();
+    if (state.timeChangeMSData) renderTimeChangeMS(state.timeChangeMSData);
+  });
   document.getElementById('btn-run-time-change-ms').addEventListener('click', () => runTimeChangeMS('ms'));
   document.getElementById('btn-run-time-change-tic')?.addEventListener('click', () => runTimeChangeMS('tic'));
   document.getElementById('btn-run-time-change-eic')?.addEventListener('click', () => runTimeChangeMS('eic'));
@@ -8845,6 +8878,104 @@ function initTimeChangeMS() {
 function getTimeChangeSignalKind() {
   const kind = state.timeChangeMSData?.kind;
   return kind === 'uv' || kind === 'tic' || kind === 'eic' ? kind : 'ms';
+}
+
+function getTimeChangeReplicateResult(data = state.timeChangeMSData) {
+  if (!data || !state.timeChangeAverageReplicates) return null;
+  const assignments = state.timeChangeReplicateAssignments;
+  const signature = JSON.stringify((data.spectra || []).map(s => [s.path, assignments[s.path] || '']));
+  const cached = state.timeChangeReplicateCache;
+  if (cached?.data === data && cached.signature === signature) return cached.result;
+  const result = timeChangeReplicates.aggregate(data.spectra, assignments, data.kind);
+  state.timeChangeReplicateCache = { data, signature, result };
+  return result;
+}
+
+function validateTimeChangeReplicateEdit() {
+  if (!state.timeChangeMSData) return true;
+  try {
+    getTimeChangeAxisLimits();
+    setTimeChangeAxisError();
+    return true;
+  } catch (err) {
+    setTimeChangeAxisError(err.message);
+    return false;
+  }
+}
+
+function renderTimeChangeReplicateControls() {
+  const toggle = document.getElementById('timechange-average-replicates');
+  const editor = document.getElementById('timechange-replicate-editor');
+  const container = document.getElementById('timechange-replicate-files');
+  if (toggle) toggle.checked = state.timeChangeAverageReplicates;
+  if (editor) editor.hidden = !state.timeChangeAverageReplicates;
+  if (!container || !state.timeChangeAverageReplicates) return;
+  const displayed = state.timeChangeMSData?.spectra || [];
+  const files = displayed.length ? displayed : state.selectedFiles;
+  const filesSignature = JSON.stringify(files.map(file => [file.path, file.name]));
+  // Keep the inputs mounted while a group is edited so Tab keeps its place.
+  if (container._replicateFilesSignature !== filesSignature) {
+    container._replicateFilesSignature = filesSignature;
+    container.innerHTML = files.length ? `<table class="timechange-replicate-table">
+    <thead><tr><th scope="col">File</th><th scope="col">Group name</th></tr></thead>
+    <tbody>${files.map(file => `<tr><td title="${escapeAttr(file.path)}">${escapeHtml(file.name)}</td>
+      <td><input type="text" value="${escapeAttr(state.timeChangeReplicateAssignments[file.path] || '')}"
+        data-replicate-path="${escapeAttr(file.path)}" list="timechange-replicate-group-names"
+        placeholder="Individual trace" aria-label="Replicate group for ${escapeAttr(file.name)}"></td></tr>`).join('')}</tbody></table>`
+    : '<p class="toolbar-note">Select files to assign replicate groups.</p>';
+  }
+  const groupColors = new Map();
+  const traces = getTimeChangeReplicateResult()?.traces;
+  let nextColor = 0;
+  if (traces) {
+    traces.forEach((trace, index) => {
+      if (trace.groupName) groupColors.set(trace.groupName, charts.getColor(index));
+    });
+    nextColor = traces.length;
+  }
+  for (const file of files) {
+    const name = (state.timeChangeReplicateAssignments[file.path] || '').trim();
+    if (name && !groupColors.has(name)) groupColors.set(name, charts.getColor(nextColor++));
+    else if (!name && !traces) nextColor++;
+  }
+  for (const input of container.querySelectorAll('[data-replicate-path]')) {
+    const row = input.closest('tr');
+    const name = (state.timeChangeReplicateAssignments[input.dataset.replicatePath] || '').trim();
+    if (name) {
+      row.dataset.replicateGroup = name;
+      row.style.setProperty('--replicate-group-color', groupColors.get(name));
+    } else {
+      delete row.dataset.replicateGroup;
+      row.style.removeProperty('--replicate-group-color');
+    }
+  }
+  const names = [...new Set(Object.values(state.timeChangeReplicateAssignments).filter(Boolean))];
+  const suggestions = document.getElementById('timechange-replicate-group-names');
+  if (suggestions) suggestions.innerHTML = names.map(name => `<option value="${escapeAttr(name)}"></option>`).join('');
+  const context = document.getElementById('timechange-replicate-context');
+  if (context) context.textContent = displayed.length
+    ? 'Groups apply to the displayed files. Generate again to use a new file selection.' : '';
+  const status = document.getElementById('timechange-replicate-status');
+  if (status) {
+    const groups = getTimeChangeReplicateResult()?.groups || [];
+    status.innerHTML = groups.map(group => `<p class="${group.status === 'ok' ? '' : 'timechange-replicate-warning'}"><strong>${escapeHtml(group.label)}</strong>: ${escapeHtml(group.message)}</p>`).join('');
+  }
+}
+
+function getTimeChangeSessionData() {
+  if (!state.timeChangeMSData) return null;
+  const data = state.timeChangeMSData;
+  const assignments = Object.fromEntries((data.spectra || []).filter(s => state.timeChangeReplicateAssignments[s.path])
+    .map(s => [s.path, state.timeChangeReplicateAssignments[s.path]]));
+  return { ...data, replicateSettings: {
+    enabled: state.timeChangeAverageReplicates,
+    assignments,
+    summary: 'Arithmetic mean and sample SD (n−1); singletons have no SD.',
+    coordinates: 'Linear interpolation within the shared recorded range; no extrapolation or retention-time alignment.',
+    normalized: document.getElementById('timechange-normalize')?.checked === true,
+    normalization: 'When enabled, applied after averaging; mean and SD use the same scale factor.',
+    groups: getTimeChangeReplicateResult()?.groups || [],
+  } };
 }
 
 function getTimeChangeAxisLimits(kind = getTimeChangeSignalKind()) {
@@ -9104,6 +9235,8 @@ async function runTimeChangeMS(kind = 'ms') {
             error: '',
             mz: summed.mz || [],
             intensities: summed.intensities || [],
+            mz_grid_step: summed.mz_grid_step ?? null,
+            representation: summed.representation ?? null,
           });
         } catch (err) {
           spectra.push({
@@ -9146,6 +9279,10 @@ async function runTimeChangeMS(kind = 'ms') {
 }
 
 function getTimeChangePlotSpectra(data) {
+  return getTimeChangeReplicateResult(data)?.traces || getTimeChangeRawPlotSpectra(data);
+}
+
+function getTimeChangeRawPlotSpectra(data) {
   const kind = data?.kind === 'uv' || data?.kind === 'tic' || data?.kind === 'eic' ? data.kind : 'ms';
   const isTimeSeries = kind === 'uv' || kind === 'tic' || kind === 'eic';
   return (data?.spectra || [])
@@ -9182,18 +9319,20 @@ function getTimeChangeOffsetConfig(plotSpectra, normalize, kind, wavelength, tar
       : (kind === 'eic'
         ? (normalize ? 'Relative EIC Intensity + offset' : 'EIC Intensity + offset')
         : (normalize ? 'Relative Intensity + offset' : 'Intensity + offset')));
-  const baseTitle = kind === 'uv'
+  const signalTitle = kind === 'uv'
     ? `UV ${wavelengthLabel} nm`
     : (kind === 'tic'
       ? 'Total Ion Chromatogram (TIC)'
       : (kind === 'eic' ? `EIC m/z ${targetMzLabel} (${polarityLabel})` : 'Summed Mass Spectrum'));
+  const uncertaintyLabel = plotSpectra.some(s => Array.isArray(s.sd)) ? ' (mean ± SD)' : '';
+  const baseTitle = signalTitle + uncertaintyLabel;
   return {
     xOffsetStep,
     yOffsetStep,
     xTitle,
     yTitle,
     overlapTitle: `${baseTitle} Overlap`,
-    exportTitle: kind === 'uv' ? 'Absorbance' : `${baseTitle} Offset`,
+    exportTitle: kind === 'uv' ? `Absorbance${uncertaintyLabel}` : `${baseTitle} Offset`,
     offsetTitle: `${baseTitle} (Diagonal Offset: +${xOffsetStep.toFixed(isTimeSeries ? 2 : 0)} ${xTitle}, +${normalize ? yOffsetStep.toFixed(0) : yOffsetStep.toPrecision(2)} intensity units per trace)`,
   };
 }
@@ -9291,6 +9430,7 @@ function syncTimeChangeDownloads(data = null) {
 
 function renderTimeChangeMS(data) {
   syncTimeChangeDownloads(data);
+  renderTimeChangeReplicateControls();
   const spectra = data.spectra || [];
   const kind = data.kind === 'uv' || data.kind === 'tic' || data.kind === 'eic' ? data.kind : 'ms';
   const axisLimits = getTimeChangeAxisLimits(kind);
@@ -9325,6 +9465,7 @@ function renderTimeChangeMS(data) {
       intensities: s.maxIntensity > 0
         ? s.intensities.map(value => value * (100 / s.maxIntensity))
         : s.intensities,
+      sd: s.sd && s.maxIntensity > 0 ? s.sd.map(value => value * (100 / s.maxIntensity)) : s.sd,
     })) : plotSpectra;
     charts.plotMassSpectraOverlay('timechange-ms-plot', displaySpectra, {
       normalize: false,
@@ -9341,6 +9482,7 @@ function renderTimeChangeMS(data) {
     });
 
     const shifted = displaySpectra.map((s, i) => ({
+      ...s,
       label: s.label,
       color: charts.getColor(i),
       mz: (s.x || []).map(v => v + i * offsetConfig.xOffsetStep),
@@ -9449,7 +9591,21 @@ async function exportTimeChangeOffset(format, { view = 'offset', traceLabels = f
         label: trace.label,
         x: trace.x,
         intensities: trace.intensities,
+        ...(trace.groupName ? {
+          sd: trace.sd,
+          replicate_count: trace.replicateCount,
+          requested_replicates: trace.requestedReplicates,
+          member_names: trace.memberNames,
+          member_paths: trace.memberPaths,
+          group_name: trace.groupName,
+        } : {}),
       })),
+      ...(state.timeChangeAverageReplicates ? {
+        raw_traces: getTimeChangeRawPlotSpectra(state.timeChangeMSData).map(trace => ({
+          label: trace.label, x: trace.x, intensities: trace.intensities,
+        })),
+        replicate_settings: getTimeChangeSessionData().replicateSettings,
+      } : {}),
       style: {
         fig_width: baseStyle.fig_width,
         line_width: baseStyle.line_width,
@@ -9623,7 +9779,7 @@ function exportSessionJSON() {
       eic_batch: state.eicBatchData,
       deconvolution: state.deconvResults,
       batch_deconvolution: state.batchDeconvData,
-      time_change: state.timeChangeMSData,
+      time_change: getTimeChangeSessionData(),
     },
   };
   downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), 'lcms_session_report.json');
